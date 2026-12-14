@@ -60,7 +60,7 @@ object RelayClient {
         val messages = encrypted.mapIndexed { index, body -> OutboxMessage(
             if (encrypted.size == 1) wireId else "${NotificationReference.hash(wireId)}_$index",
             if (kind == "command") CryptoBox.commandTopic(pairCode) else CryptoBox.topic(pairCode),
-            kind, body, transport, Prefs.mode(app), Prefs.relayUrl(app).trimEnd('/'),
+            kind, body, transport, Prefs.mode(app), Prefs.destination(app),
             System.currentTimeMillis() + lifetime, coalesceKey, priority = priority) }
         if (!OutboxStore.addAll(app, messages)) {
             Diagnostics.error(app, "Send queue is full")
@@ -83,7 +83,9 @@ object RelayClient {
                 var sent = 0
                 while (shouldContinue() && sent < 16 && System.currentTimeMillis() < deadline) {
                     val message = OutboxStore.first(app) ?: break
-                    if (message.attemptAfter > System.currentTimeMillis()) break
+                    if (message.transport == Prefs.RECEIVER_MQTT) {
+                        if (!MqttBus.ready(app)) break // on SUBACK the service drains the queue
+                    } else if (message.attemptAfter > System.currentTimeMillis()) break
                     val result = send(app, message)
                     if (result.sent || !result.retry) {
                         OutboxStore.remove(app, message.id)
@@ -103,6 +105,8 @@ object RelayClient {
             } finally {
                 flushing.set(false)
                 if (onComplete != null) onComplete.invoke() else RelayJobService.schedule(app)
+                if (MqttSettings.enabled(app) && MqttBus.ready(app) && OutboxStore.first(app) != null)
+                    flush(app)
                 if (Prefs.mode(app) == Prefs.MODE_SENDER) MirrorNotificationListener.refresh(app)
             }
         }
@@ -113,6 +117,10 @@ object RelayClient {
 
     private fun send(context: Context, message: OutboxMessage): SendResult {
         return try {
+            if (message.transport == Prefs.RECEIVER_MQTT) {
+                return if (MqttBus.send(context, message)) SendResult(true)
+                else SendResult(false, true, "MQTT awaiting broker acknowledgement")
+            }
             val compatibility = message.transport == Prefs.RECEIVER_STABLE
             val address = if (compatibility) "https://ntfy.sh/${message.topic}" else "${message.relayUrl}/v1/send"
             val body = if (compatibility) message.payload else JSONObject()

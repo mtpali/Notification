@@ -64,7 +64,7 @@ object OutboxStore {
             Diagnostics.error(context, "A queued action expired; check Sender before retrying")
         val removed = messages.removeAll { it.expiresAt <= now ||
             it.transport != Prefs.receiverTransport(context) || it.mode != Prefs.mode(context) ||
-            it.relayUrl != Prefs.relayUrl(context).trimEnd('/') ||
+            it.relayUrl != Prefs.destination(context) ||
             it.topic != (if (it.kind == "command") commandTopic else mirrorTopic) }
         if (removed) write(context, messages)
         return messages.firstOrNull()

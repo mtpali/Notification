@@ -30,6 +30,13 @@ class MainActivity : Activity() {
     private lateinit var receiverRadio: RadioButton
     private lateinit var pushRadio: RadioButton
     private lateinit var compatibilityRadio: RadioButton
+    private lateinit var mqttRadio: RadioButton
+    private lateinit var mqttPanel: LinearLayout
+    private lateinit var mqttHost: EditText
+    private lateinit var mqttUser: EditText
+    private lateinit var mqttPassword: EditText
+    private lateinit var mqttInterval: android.widget.Spinner
+    private val intervals = listOf(60, 180, 300)
     private lateinit var pairInput: EditText
     private lateinit var relayUrlInput: EditText
     private lateinit var relayTokenInput: EditText
@@ -95,7 +102,7 @@ class MainActivity : Activity() {
         root.addView(Button(this).apply {
             text = "Generate pair code"
             setOnClickListener {
-                pairInput.setText(CryptoBox.generatePairCode())
+                pairInput.setText(if (mqttRadio.isChecked) MqttSettings.newKey() else CryptoBox.generatePairCode())
                 pairInput.setSelection(pairInput.text.length)
             }
         })
@@ -116,7 +123,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         })
         root.addView(TextView(this).apply {
-            text = "Copy includes the pair code and private key. Transfer it to your second phone, then tap Paste setup."
+            text = "Copy setup contains secrets. Transfer privately. MQTT copies only the pair key. Enter the broker login separately."
             textSize = 13f
         })
 
@@ -144,13 +151,45 @@ class MainActivity : Activity() {
         compatibilityRadio = RadioButton(this).apply { text = "Compatibility (v0.5)" }
         receiverTypeGroup.addView(pushRadio)
         receiverTypeGroup.addView(compatibilityRadio)
+        mqttRadio = RadioButton(this).apply { text = "MQTT • private broker (TLS)" }
+        receiverTypeGroup.addView(mqttRadio)
         advancedPanel.addView(receiverTypeGroup)
 
-        if (Prefs.receiverTransport(this) == Prefs.RECEIVER_STABLE) {
-            compatibilityRadio.isChecked = true
-        } else {
-            pushRadio.isChecked = true
+        when (Prefs.receiverTransport(this)) {
+            Prefs.RECEIVER_MQTT -> mqttRadio.isChecked = true
+            Prefs.RECEIVER_STABLE -> compatibilityRadio.isChecked = true
+            else -> pushRadio.isChecked = true
         }
+        mqttPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        mqttPanel.addView(TextView(this).apply {
+            text = "Use a private MQTT 3.1.1 broker with TLS and QoS 1. Both phones need the same 32-character pair key. Changing the key clears previous queues and mirrors."
+        })
+        mqttPanel.addView(Button(this).apply {
+            text = "Generate 32-character key on first phone"
+            setOnClickListener { pairInput.setText(MqttSettings.newKey()); pairInput.requestFocus() }
+        })
+        fun mqttField(label: String, value: String, secret: Boolean = false) = EditText(this).apply {
+            hint = label
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or (if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD
+                else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+            isSaveEnabled = !secret
+            setText(value)
+            mqttPanel.addView(this)
+        }
+        mqttHost = mqttField("Broker host or host:port (default 8883)", MqttSettings.address(this))
+        mqttUser = mqttField("Broker username", MqttSettings.user(this))
+        mqttPassword = mqttField(if (MqttSettings.revision(this).isEmpty()) "Broker password"
+            else "Saved password • leave blank to keep", "", true)
+        mqttPanel.addView(TextView(this).apply { text = "Keep alive • try 60 s if idle connections drop" })
+        mqttInterval = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("60 seconds", "180 seconds • default", "300 seconds"))
+            setSelection(intervals.indexOf(MqttSettings.interval(this@MainActivity)).coerceAtLeast(0))
+        }
+        mqttPanel.addView(mqttInterval)
+        mqttPanel.addView(Button(this).apply { text = "Save MQTT settings"; setOnClickListener { saveSettings(true) } })
+        advancedPanel.addView(mqttPanel)
 
         fcmSettingsPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -326,6 +365,7 @@ class MainActivity : Activity() {
                 Prefs.setReceiverEnabled(this@MainActivity, false)
                 stopService(Intent(this@MainActivity, ReceiverService::class.java))
                 FcmTransport.sync(this@MainActivity)
+                Diagnostics.connection(this@MainActivity, "Stopped")
                 toast("Stopped")
                 updateInfo()
             }
@@ -355,9 +395,7 @@ class MainActivity : Activity() {
         updateRelayKeyUi()
         updateInfo()
 
-        if (Prefs.mode(this) == Prefs.MODE_SENDER ||
-            Prefs.receiverTransport(this) == Prefs.RECEIVER_PUSH
-        ) {
+        if (Prefs.receiverTransport(this) == Prefs.RECEIVER_PUSH) {
             FcmTransport.refreshToken(this) { runOnUiThread { updateInfo() } }
         }
     }
@@ -370,8 +408,10 @@ class MainActivity : Activity() {
 
         when (Prefs.mode(this)) {
             Prefs.MODE_SENDER -> {
-                FcmTransport.sync(this) { runOnUiThread { updateInfo() } }
-                FcmTransport.refreshToken(this) { runOnUiThread { updateInfo() } }
+                if (Prefs.receiverTransport(this) == Prefs.RECEIVER_PUSH) {
+                    FcmTransport.sync(this) { runOnUiThread { updateInfo() } }
+                    FcmTransport.refreshToken(this) { runOnUiThread { updateInfo() } }
+                }
                 MirrorNotificationListener.refresh(this)
             }
 
@@ -422,14 +462,39 @@ class MainActivity : Activity() {
         pairInput.error = null
         val relayBase = runCatching { RelayProtocol.baseUrl(relayUrlInput.text.toString().trim().ifBlank { Prefs.DEFAULT_RELAY_URL }) }
             .getOrNull()
-        if (relayBase == null && !compatibilityRadio.isChecked) {
+        if (relayBase == null && pushRadio.isChecked) {
             relayUrlInput.error = "Use a valid HTTPS Worker URL"; return false
         }
         relayUrlInput.error = null
         if (relayBase != null) relayUrlInput.setText(relayBase)
         val oldMode = Prefs.mode(this)
         val mode = if (receiverRadio.isChecked) Prefs.MODE_RECEIVER else Prefs.MODE_SENDER
-        val transport = if (compatibilityRadio.isChecked) Prefs.RECEIVER_STABLE else Prefs.RECEIVER_PUSH
+        val transport = when {
+            mqttRadio.isChecked -> Prefs.RECEIVER_MQTT
+            compatibilityRadio.isChecked -> Prefs.RECEIVER_STABLE
+            else -> Prefs.RECEIVER_PUSH
+        }
+        if (transport == Prefs.RECEIVER_MQTT) {
+            if (!MqttSettings.validKey(code)) {
+                pairInput.error = "Use the same 32-character MQTT key on both phones"
+                pairInput.requestFocus()
+                return false
+            }
+            if (runCatching { MqttSettings.endpoint(mqttHost.text.toString()) }.isFailure) {
+                mqttHost.error = "Enter a host or host:port without a path"
+                return false
+            }
+            if (mqttUser.text.isBlank()) { mqttUser.error = "Enter the broker username"; return false }
+            try {
+                MqttSettings.save(this, mqttHost.text.toString(), mqttUser.text.toString().trim(),
+                    mqttPassword.text.toString(), intervals[mqttInterval.selectedItemPosition])
+                mqttPassword.text.clear()
+                mqttPassword.hint = "Saved password • leave blank to keep"
+            } catch (_: Exception) {
+                mqttPassword.error = "Enter broker password for this server and user, then save"
+                return false
+            }
+        }
 
         if (oldMode != mode && mode == Prefs.MODE_RECEIVER) {
             Prefs.setReceiverEnabled(this, false)
@@ -465,7 +530,7 @@ class MainActivity : Activity() {
     private fun applyReceiverRuntime() {
         if (Prefs.mode(this) != Prefs.MODE_RECEIVER || !Prefs.receiverEnabled(this)) return
 
-        if (!DeliveryRuntime.sync(this)) toast("Compatibility could not start")
+        if (!DeliveryRuntime.sync(this)) toast("Background delivery could not start")
         if (Prefs.receiverTransport(this) == Prefs.RECEIVER_PUSH) {
             FcmTransport.sync(this) { ok ->
                 runOnUiThread {
@@ -485,7 +550,8 @@ class MainActivity : Activity() {
 
     private fun updateDeliveryOptions() {
         if (!::fcmSettingsPanel.isInitialized) return
-        fcmSettingsPanel.visibility = if (compatibilityRadio.isChecked) View.GONE else View.VISIBLE
+        fcmSettingsPanel.visibility = if (pushRadio.isChecked) View.VISIBLE else View.GONE
+        mqttPanel.visibility = if (mqttRadio.isChecked) View.VISIBLE else View.GONE
     }
 
     private fun updateRelayKeyUi() {
@@ -544,6 +610,12 @@ class MainActivity : Activity() {
     }
 
     private fun copySetup() {
+        if (mqttRadio.isChecked) {
+            val value = pairInput.text.toString().trim()
+            if (!MqttSettings.validKey(value)) { toast("Generate a 32-character MQTT key first"); return }
+            copyText("Private MQTT pair key", "NotificationMQTT1:$value", sensitive = true)
+            return
+        }
         if (!saveSettings(false)) return
         val encoded = runCatching {
             ConnectionSetup.create(Prefs.pairCode(this), Prefs.relayUrl(this),
@@ -559,6 +631,16 @@ class MainActivity : Activity() {
     private fun pasteSetup() {
         val clipboard = getSystemService(ClipboardManager::class.java)
         val raw = clipboard.primaryClip?.let { if (it.itemCount > 0) it.getItemAt(0).text?.toString() else null }.orEmpty()
+        if (raw.startsWith("NotificationMQTT1:")) {
+            val value = raw.removePrefix("NotificationMQTT1:").trim()
+            if (!MqttSettings.validKey(value)) { toast("Invalid MQTT pair key"); return }
+            mqttRadio.isChecked = true
+            pairInput.setText(value)
+            advancedPanel.visibility = View.VISIBLE
+            advancedButton.text = "Hide connection settings"
+            toast("MQTT key pasted. Check the role, enter broker settings and save.")
+            return
+        }
         val setup = runCatching { ConnectionSetup.decode(raw) }.getOrElse {
             toast(it.message ?: "Use Copy setup on the first phone")
             return
@@ -607,8 +689,8 @@ class MainActivity : Activity() {
         val access = hasNotificationAccess()
         val apps = if (Prefs.forwardAllApps(this)) "All apps" else "${Prefs.selectedApps(this).size} apps"
         val compatibility = compatibilityRadio.isChecked
-        val delivery = if (compatibility) "Compatibility" else "FCM"
-        val setup = if (!compatibility && !Prefs.relayConfigured(this)) " • setup needed" else ""
+        val delivery = if (mqttRadio.isChecked) "MQTT" else if (compatibility) "Compatibility" else "FCM"
+        val setup = if (pushRadio.isChecked && !Prefs.relayConfigured(this)) " • setup needed" else ""
 
         senderInfo.text = "Access ${if (access) "ON" else "OFF"} • $apps • $delivery$setup"
 

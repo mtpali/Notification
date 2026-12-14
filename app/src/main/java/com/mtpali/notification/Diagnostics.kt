@@ -40,7 +40,7 @@ object Diagnostics {
         fun time(key: String): String = p.getLong(key, 0).let {
             if (it == 0L) "—" else DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it))
         }
-        val connection = if (Prefs.receiverTransport(context) == Prefs.RECEIVER_STABLE)
+        val connection = if (Prefs.receiverTransport(context) != Prefs.RECEIVER_PUSH)
             p.getString("connection", "Disconnected").orEmpty() else "FCM"
         val error = p.getString("error", "").orEmpty()
         val action = ActionResults.summary(context)

@@ -8,10 +8,10 @@ object DeliveryRuntime {
         val app = context.applicationContext
         FcmTransport.sync(app)
         RelayJobService.schedule(app)
-        val compatibility = Prefs.receiverTransport(app) == Prefs.RECEIVER_STABLE &&
+        val persistent = Prefs.receiverTransport(app) != Prefs.RECEIVER_PUSH &&
             CryptoBox.isValidPairCode(Prefs.pairCode(app)) &&
             (Prefs.mode(app) == Prefs.MODE_SENDER || Prefs.receiverEnabled(app))
-        if (!compatibility) {
+        if (!persistent) {
             app.stopService(Intent(app, ReceiverService::class.java))
             return true
         }
@@ -19,7 +19,7 @@ object DeliveryRuntime {
             app.startForegroundService(Intent(app, ReceiverService::class.java))
             true
         } catch (_: RuntimeException) {
-            Diagnostics.error(app, "Open the app to start Compatibility")
+            Diagnostics.error(app, "Open the app to start delivery")
             Diagnostics.connection(app, "Stopped")
             false
         }

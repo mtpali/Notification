@@ -10,6 +10,7 @@ class FcmMessagingService : FirebaseMessagingService() {
     }
 
     override fun onDeletedMessages() {
+        if (Prefs.receiverTransport(this) != Prefs.RECEIVER_PUSH) return
         if (Prefs.mode(this) == Prefs.MODE_RECEIVER) RelayClient.requestSync(this)
         else MirrorNotificationListener.requestSnapshot(this)
     }

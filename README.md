@@ -1,4 +1,4 @@
-# Notification 1.3.1
+# Notification 1.4.0
 
 A small personal Android app for mirroring and synchronizing notifications between two phones.
 One APK supports both Sender and Receiver. Android 9 and later are supported; the build targets Android 14.
@@ -46,10 +46,50 @@ It uses Android's notification APIs and this app's own transport; no Bridge back
 - The existing durable claim/deduplication rules remain: an interrupted dispatch reports UNKNOWN
   and never automatically repeats the action. Check Sender before retrying UNKNOWN.
 
-Install 1.3.1 on both phones to use generation-checked actions, result acknowledgements and setup transfer.
+Install 1.4.0 on both phones to use generation-checked actions, result acknowledgements and setup transfer.
 The existing pair code, delivery choice and relay settings are preserved during signed updates.
 
-## Two delivery choices
+## Three delivery choices
+
+### MQTT over TLS (optional, two phones)
+
+1. Use a private MQTT 3.1.1 broker with a publicly trusted certificate, user authentication,
+   persistent sessions and publish/subscribe permissions at QoS 1. Use a dedicated namespace
+   or deployment for this pair. Do not use an open test broker. No credentials are bundled.
+2. On both phones select the correct role, then **Connection settings → MQTT**.
+   Generate a 32-character pair key on the first phone only. Copy setup in MQTT mode
+   copies only the secret pairing key with a prefix. Transfer it privately and use Paste setup
+   on the other phone. Changing the key clears old queues and mirrors. Finish pending actions first.
+3. Enter the broker DNS name (optionally with TLS port, default 8883), username and password on
+   each phone. Credentials can differ if both accounts have suitable topic permissions.
+   Passwords are protected with a device Keystore key. A blank password reuses the saved one
+   only for the same host, port and user. This transport uses raw TLS, not WebSockets.
+4. Save on both devices, grant display permission and tap Start on Receiver. Wait for
+   MQTT connected on both. Send Test from Sender before enabling notification access.
+   Choose apps on Sender, enable access and verify Sync now, removal and a harmless reply.
+   No Worker URL, Firebase relay or ntfy account is used for MQTT delivery.
+5. The same foreground connection carries both directions, with a persistent session per
+   role and key. Sender publishes notification-* and subscribes to notification-cmd-*.
+   Receiver does the reverse. Only encrypted payloads are published, never retained.
+   Keep the broker private. Publisher acknowledgement confirms broker acceptance only.
+   Offline queuing after the initial subscription depends on broker limits. Use Sync now
+   to reconcile currently active notifications after a gap. Stop disconnects the receiver.
+   Switching modes discards messages from the old routing scope. Broker sessions may persist
+   until their expiry. Revoke broker access and rotate the pair key when unpairing.
+
+#### Battery and delivery checks
+
+The MQTT client requests a 180-second keepalive by default. It checks for idle time at
+80% of that interval, avoids redundant pings after outgoing traffic and waits up to 15 s
+for a ping response. It uses no periodic alarm or dedicated wake lock. Retry backs off to
+five minutes while the network is validated. Try 60 seconds when mobile NAT drops idle
+sessions or 300 on a stable connection. Doze and OEM restrictions can interrupt delivery.
+MQTT still requires one foreground service and one persistent connection per phone.
+Compare 1.4.0 Compatibility and MQTT on the same phones and network with the same apps,
+screen-off duration and message schedule. Record battery change on each phone, lost
+messages, delay, reconnects and action results. Repeat in reverse order. No measured
+power reduction is claimed. The following Worker setup instructions apply to Push only.
+
 
 ### Push (FCM)
 
@@ -74,7 +114,7 @@ network aware, and use backoff with jitter. Old socket callbacks cannot reconnec
 
 ## Pair and start
 
-1. Install the same 1.3.1 APK on both phones. Signed updates preserve existing settings and pairing.
+1. Install the same 1.4.0 APK on both phones. Signed updates preserve existing settings and pairing.
 2. On the first phone choose **Sender**, press **Generate pair code**, then **Save**.
 3. Open **Connection settings**, enter the Worker private key, and press **Check Worker**.
    The existing Worker URL is filled in. For Compatibility, select that delivery choice instead.
@@ -209,7 +249,7 @@ node --test relay/test/relay.test.js
 
 GitHub Actions restores the stable CI debug signature, tests Android sync/crypto, action-selection, generation, acknowledgement and bounded-queue rules and Worker
 behavior, runs Android lint, builds the signed release APK with R8 obfuscation/resource shrinking,
-and uploads it as `Notification-1.3.1-optimized-apk`. Tests also exercise the real HTTP method/header/body builder,
+and uploads it as `Notification-1.4.0-optimized-apk`. Tests also exercise the real HTTP method/header/body builder,
 redacted failure stages and setup validation, including a loopback HTTP wire check. CI verifies that the obfuscation mapping exists
 and reports the APK byte size and SHA-256.
 The extra JUnit/JSON dependencies are test-only and are not included in the APK.

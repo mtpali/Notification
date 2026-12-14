@@ -21,6 +21,7 @@ object Prefs {
     const val MODE_SENDER = "sender"
     const val MODE_RECEIVER = "receiver"
 
+    const val RECEIVER_MQTT = "mqtt"
     const val RECEIVER_STABLE = "stable"
     const val RECEIVER_PUSH = "push"
     private const val LEGACY_HIDDEN = "hidden"
@@ -63,6 +64,7 @@ object Prefs {
     fun receiverTransport(context: Context): String {
         val stored = prefs(context).getString(KEY_RECEIVER_TRANSPORT, RECEIVER_PUSH)
         return when (stored) {
+            RECEIVER_MQTT -> RECEIVER_MQTT
             RECEIVER_STABLE -> RECEIVER_STABLE
             LEGACY_HIDDEN -> RECEIVER_PUSH
             else -> RECEIVER_PUSH
@@ -70,7 +72,7 @@ object Prefs {
     }
 
     fun setReceiverTransport(context: Context, value: String) {
-        val normalized = if (value == RECEIVER_STABLE) RECEIVER_STABLE else RECEIVER_PUSH
+        val normalized = if (value == RECEIVER_STABLE || value == RECEIVER_MQTT) value else RECEIVER_PUSH
         prefs(context).edit().putString(KEY_RECEIVER_TRANSPORT, normalized).apply()
     }
 
@@ -86,6 +88,10 @@ object Prefs {
     fun setReceiverEnabled(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_RECEIVER_ENABLED, value).apply()
     }
+
+    fun destination(context: Context): String = if (MqttSettings.enabled(context))
+        "mqtt:" + NotificationReference.hash(MqttSettings.address(context) + "|" + MqttSettings.user(context))
+    else relayUrl(context).trimEnd('/')
 
     fun relayUrl(context: Context): String =
         (prefs(context).getString(KEY_RELAY_URL, DEFAULT_RELAY_URL) ?: DEFAULT_RELAY_URL).let {

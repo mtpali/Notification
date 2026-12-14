@@ -34,7 +34,9 @@ class RelayJobService : JobService() {
         fun schedule(context: Context) {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             val first = OutboxStore.first(context)
-            if (first == null) {
+            // The active foreground connection flushes immediately and on each SUBACK.
+            // Avoid scheduling a second network wakeup for every MQTT message.
+            if (first == null || first.transport == Prefs.RECEIVER_MQTT) {
                 scheduler.cancel(JOB_ID)
                 return
             }

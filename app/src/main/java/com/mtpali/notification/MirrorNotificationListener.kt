@@ -78,7 +78,7 @@ class MirrorNotificationListener : NotificationListenerService() {
 
     private fun resetCaptureScope() {
         val current = Prefs.mode(this) + ":" + Prefs.pairCode(this) + ":" + Prefs.receiverTransport(this) +
-            ":" + Prefs.relayUrl(this) + ":" + Prefs.forwardAllApps(this) + ":" + Prefs.selectedApps(this).sorted()
+            ":" + Prefs.destination(this) + ":" + Prefs.forwardAllApps(this) + ":" + Prefs.selectedApps(this).sorted()
         if (captureScope != current) { fingerprints.clear(); captureScope = current }
     }
 

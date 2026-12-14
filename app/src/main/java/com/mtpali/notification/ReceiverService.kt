@@ -27,7 +27,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.RejectedExecutionException
 import kotlin.random.Random
 
-/** One ntfy socket on either phone; Sender listens for actions, Receiver for mirrors. */
+/** One foreground connection on either phone; Sender listens for actions, Receiver for mirrors. */
 class ReceiverService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var client: OkHttpClient
@@ -38,6 +38,10 @@ class ReceiverService : Service() {
         { runnable -> Thread(runnable, "notification-compatibility") }).apply { allowCoreThreadTimeOut(true) }
     private var registered = false
     private var socket: WebSocket? = null
+    @Volatile private var mqtt: MqttLink? = null
+    private var mqttNetwork: Network? = null
+    private val reader = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private fun idle() = socket == null && mqtt == null
     private var session = ""
     private var failures = 0
     private var reconnectPending = false
@@ -57,7 +61,7 @@ class ReceiverService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        manager().createNotificationChannel(NotificationChannel(CHANNEL, "Compatibility", NotificationManager.IMPORTANCE_LOW)
+        manager().createNotificationChannel(NotificationChannel(CHANNEL, "Background delivery", NotificationManager.IMPORTANCE_LOW)
             .apply { setShowBadge(false) })
         connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         client = OkHttpClient.Builder().pingInterval(60, TimeUnit.SECONDS).build()
@@ -69,7 +73,7 @@ class ReceiverService : Service() {
                 startForeground(SERVICE_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
             } else startForeground(SERVICE_ID, notification())
         } catch (_: RuntimeException) {
-            Diagnostics.error(this, "Compatibility service could not start")
+            Diagnostics.error(this, "Background delivery could not start")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -78,7 +82,7 @@ class ReceiverService : Service() {
             return START_NOT_STICKY
         }
         running = true
-        val newSession = Prefs.mode(this) + ":" + Prefs.pairCode(this)
+        val newSession = MqttSettings.session(this)
         if (session != newSession) {
             disconnect()
             session = newSession
@@ -101,6 +105,7 @@ class ReceiverService : Service() {
         handler.removeCallbacksAndMessages(null)
         disconnect()
         receiveIo.shutdownNow()
+        reader.shutdownNow()
         if (registered) runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
         if (::client.isInitialized) {
             client.dispatcher.executorService.shutdown()
@@ -109,7 +114,9 @@ class ReceiverService : Service() {
         super.onDestroy()
     }
 
-    private fun shouldRun(): Boolean = Prefs.receiverTransport(this) == Prefs.RECEIVER_STABLE &&
+    private fun shouldRun(): Boolean = Prefs.receiverTransport(this) != Prefs.RECEIVER_PUSH &&
+        (!MqttSettings.enabled(this) || (MqttSettings.validKey(Prefs.pairCode(this)) &&
+            MqttSettings.revision(this).isNotBlank())) &&
         CryptoBox.isValidPairCode(Prefs.pairCode(this)) &&
         (Prefs.mode(this) == Prefs.MODE_SENDER || Prefs.receiverEnabled(this))
 
@@ -129,19 +136,24 @@ class ReceiverService : Service() {
             disconnect()
             updateStatus("Offline")
         } else if (resetBackoff) {
+            if (mqtt != null && mqttNetwork != connectivity.activeNetwork) disconnect()
             failures = 0
             handler.removeCallbacks(reconnect)
             reconnectPending = false
-            if (socket == null) connect()
-        } else if (socket == null && !reconnectPending) connect()
+            if (idle()) connect()
+        } else if (idle() && !reconnectPending) connect()
     }
 
     private fun connect() {
-        if (!running || !shouldRun() || socket != null || !online()) return
+        if (!running || !shouldRun() || !idle() || !online()) return
         val pairCode = Prefs.pairCode(this)
         val commandMode = Prefs.mode(this) == Prefs.MODE_SENDER
         val activeSession = session
         val topic = if (commandMode) CryptoBox.commandTopic(pairCode) else CryptoBox.topic(pairCode)
+        if (MqttSettings.enabled(this)) {
+            connectMqtt(pairCode, commandMode, activeSession, topic)
+            return
+        }
         val cursor = if (commandMode) Prefs.lastCommandId(this) else Prefs.lastMessageId(this)
         val since = cursor.ifBlank { "10m" }
         updateStatus("Connecting…")
@@ -185,6 +197,77 @@ class ReceiverService : Service() {
         } catch (_: RuntimeException) { scheduleReconnect() }
     }
 
+    private fun connectMqtt(pair: String, sender: Boolean, scope: String, topic: String) {
+        updateStatus("MQTT • connecting…")
+        val context = applicationContext
+        val epoch = receiveEpoch
+        lateinit var link: MqttLink
+        fun current() = running && mqtt === link && epoch == receiveEpoch &&
+            scope == MqttSettings.session(context) && shouldRun()
+        link = MqttLink(topic, MqttSettings.interval(context), object : MqttLink.Events {
+            override fun ready() {
+                handler.post {
+                    if (!current() || !link.isReady) return@post
+                    MqttBus.bind(scope, link)
+                    updateStatus("MQTT • connected")
+                    // A broker accepting then immediately dropping the connection must back off.
+                    handler.postDelayed({ if (current()) failures = 0 }, 60_000)
+                    RelayClient.flush(context)
+                    if (!sender && System.currentTimeMillis() - lastSync > 30_000) {
+                        lastSync = System.currentTimeMillis()
+                        RelayClient.requestSync(context)
+                    }
+                }
+            }
+
+            override fun received(ciphertext: String): Boolean {
+                // Run on the single blocking reader. Applying backpressure here keeps the
+                // broker responsible for a delivery until the app has accepted the row.
+                if (!current()) return false
+                return try {
+                    val id = NotificationReference.hash(ciphertext)
+                    if (sender) {
+                        val command = CommandPayload.fromJson(CryptoBox.decrypt(pair, ciphertext))
+                        if (!current()) return false
+                        MirrorNotificationListener.dispatchCommand(context, command, id, pair) ||
+                            MirrorNotificationListener.rejectCommand(context, command, pair)
+                    } else MirrorDelivery.receive(context, pair, ciphertext, id)
+                } catch (_: Exception) {
+                    Diagnostics.error(context, "Invalid MQTT payload; verify both pair keys")
+                    true // discard malformed input instead of looping forever on a poison packet
+                }
+            }
+
+            override fun failed(reason: String) {
+                handler.post {
+                    if (!current()) return@post
+                    disconnect()
+                    Diagnostics.error(context, reason)
+                    scheduleReconnect()
+                }
+            }
+        })
+        mqtt = link
+        mqttNetwork = connectivity.activeNetwork
+        reader.execute {
+            if (!current()) return@execute
+            try {
+                val endpoint = MqttSettings.endpoint(MqttSettings.address(context))
+                val login = MqttSettings.user(context)
+                val password = MqttSettings.password(context)
+                if (current()) link.run(endpoint.host, endpoint.port,
+                    MqttSettings.clientId(pair, sender), login, password)
+            } catch (_: Exception) {
+                handler.post {
+                    if (current()) {
+                        disconnect()
+                        updateStatus("MQTT • re-enter broker password and save")
+                    }
+                }
+            }
+        }
+    }
+
     private fun failed(webSocket: WebSocket, activeSession: String, resetCursor: Boolean) {
         handler.post {
             if (!running || socket !== webSocket || session != activeSession) return@post
@@ -202,7 +285,8 @@ class ReceiverService : Service() {
         if (!running || !shouldRun() || reconnectPending) return
         if (!online()) { updateStatus("Offline"); return }
         reconnectPending = true
-        val delay = (2_000L * (1L shl failures.coerceAtMost(5))).coerceAtMost(60_000) + Random.nextLong(1_000)
+        val cap = if (MqttSettings.enabled(this)) 300_000L else 60_000L
+        val delay = (2_000L * (1L shl failures.coerceAtMost(8))).coerceAtMost(cap) + Random.nextLong(1_000)
         failures++
         updateStatus("Reconnecting…")
         handler.postDelayed(reconnect, delay)
@@ -239,6 +323,9 @@ class ReceiverService : Service() {
         receiveEpoch++
         handler.removeCallbacks(reconnect)
         reconnectPending = false
+        mqtt?.let { MqttBus.unbind(it); it.close() }
+        mqtt = null
+        mqttNetwork = null
         val old = socket
         socket = null
         old?.cancel()
@@ -246,7 +333,7 @@ class ReceiverService : Service() {
 
     private fun manager() = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private fun notification(): Notification = Notification.Builder(this, CHANNEL)
-        .setSmallIcon(R.drawable.ic_notification).setContentTitle("Notification • Compatibility")
+        .setSmallIcon(R.drawable.ic_notification).setContentTitle(if (MqttSettings.enabled(this)) "Notification • MQTT" else "Notification • Compatibility")
         .setShowWhen(false).setOngoing(true).setOnlyAlertOnce(true).build()
 
     private fun updateStatus(status: String) {

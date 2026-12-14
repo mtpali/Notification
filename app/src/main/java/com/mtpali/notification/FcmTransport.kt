@@ -63,7 +63,7 @@ object FcmTransport {
 
     private fun desiredTopic(context: Context): String {
         val pairCode = Prefs.pairCode(context)
-        if (!CryptoBox.isValidPairCode(pairCode) || Prefs.receiverTransport(context) == Prefs.RECEIVER_STABLE) return ""
+        if (!CryptoBox.isValidPairCode(pairCode) || Prefs.receiverTransport(context) != Prefs.RECEIVER_PUSH) return ""
         return when (Prefs.mode(context)) {
             Prefs.MODE_SENDER -> CryptoBox.commandTopic(pairCode)
             Prefs.MODE_RECEIVER -> if (Prefs.receiverEnabled(context)) CryptoBox.topic(pairCode) else ""
