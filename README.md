@@ -86,7 +86,8 @@ five minutes while the network is validated. Try 60 seconds when mobile NAT drop
 sessions or 300 on a stable connection. Doze and OEM restrictions can interrupt delivery.
 MQTT still requires one foreground service and one persistent connection per phone.
 Compare 1.4.0 Compatibility and MQTT on the same phones and network with the same apps,
-screen-off duration and message schedule. Record battery change on each phone, lost
+screen-off duration and message schedule. Diagnostics counts MQTT connections, scheduled retries and PINGREQ writes since process start.
+Those counters reset on process death and do not measure energy. Record battery change on each phone, lost
 messages, delay, reconnects and action results. Repeat in reverse order. No measured
 power reduction is claimed. The following Worker setup instructions apply to Push only.
 

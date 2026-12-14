@@ -86,6 +86,7 @@ class ReceiverService : Service() {
         if (session != newSession) {
             disconnect()
             session = newSession
+            lastSync = 0L
             failures = 0
         }
         if (!registered) {
@@ -209,6 +210,7 @@ class ReceiverService : Service() {
                 handler.post {
                     if (!current() || !link.isReady) return@post
                     MqttBus.bind(scope, link)
+                    Diagnostics.mqttConnected()
                     updateStatus("MQTT • connected")
                     // A broker accepting then immediately dropping the connection must back off.
                     handler.postDelayed({ if (current()) failures = 0 }, 60_000)
@@ -285,6 +287,7 @@ class ReceiverService : Service() {
         if (!running || !shouldRun() || reconnectPending) return
         if (!online()) { updateStatus("Offline"); return }
         reconnectPending = true
+        if (MqttSettings.enabled(this)) Diagnostics.mqttRetry()
         val cap = if (MqttSettings.enabled(this)) 300_000L else 60_000L
         val delay = (2_000L * (1L shl failures.coerceAtMost(8))).coerceAtMost(cap) + Random.nextLong(1_000)
         failures++

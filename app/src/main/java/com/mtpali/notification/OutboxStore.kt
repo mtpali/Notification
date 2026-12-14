@@ -60,11 +60,15 @@ object OutboxStore {
         val pairCode = Prefs.pairCode(context)
         val mirrorTopic = CryptoBox.topic(pairCode)
         val commandTopic = CryptoBox.commandTopic(pairCode)
+        val destination = Prefs.destination(context)
+        val mode = Prefs.mode(context)
+        val transport = Prefs.receiverTransport(context)
         if (messages.any { it.kind == "command" && it.expiresAt <= now })
             Diagnostics.error(context, "A queued action expired; check Sender before retrying")
         val removed = messages.removeAll { it.expiresAt <= now ||
-            it.transport != Prefs.receiverTransport(context) || it.mode != Prefs.mode(context) ||
-            it.relayUrl != Prefs.destination(context) ||
+            it.transport != transport || it.mode != mode || it.relayUrl != destination ||
+            (transport == Prefs.RECEIVER_MQTT &&
+                it.kind != (if (mode == Prefs.MODE_SENDER) "mirror" else "command")) ||
             it.topic != (if (it.kind == "command") commandTopic else mirrorTopic) }
         if (removed) write(context, messages)
         return messages.firstOrNull()

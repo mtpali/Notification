@@ -66,8 +66,8 @@ object RelayClient {
             Diagnostics.error(app, "Send queue is full")
             return false
         }
-        RelayJobService.schedule(app)
-        flush(app)
+        if (transport != Prefs.RECEIVER_MQTT) RelayJobService.schedule(app)
+        if (transport != Prefs.RECEIVER_MQTT || MqttBus.ready(app)) flush(app)
         return true
     }
 
@@ -104,7 +104,8 @@ object RelayClient {
                 }
             } finally {
                 flushing.set(false)
-                if (onComplete != null) onComplete.invoke() else RelayJobService.schedule(app)
+                if (onComplete != null) onComplete.invoke()
+                else if (!MqttSettings.enabled(app)) RelayJobService.schedule(app)
                 if (MqttSettings.enabled(app) && MqttBus.ready(app) && OutboxStore.first(app) != null)
                     flush(app)
                 if (Prefs.mode(app) == Prefs.MODE_SENDER) MirrorNotificationListener.refresh(app)

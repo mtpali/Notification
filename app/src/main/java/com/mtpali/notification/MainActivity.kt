@@ -447,7 +447,8 @@ class MainActivity : Activity() {
     private fun startReceiver() {
         Prefs.setReceiverEnabled(this, true)
         applyReceiverRuntime()
-        RelayClient.requestSync(this)
+        // MQTT requests a snapshot only once its subscription is accepted.
+        if (!MqttSettings.enabled(this) || MqttBus.ready(this)) RelayClient.requestSync(this)
         updateInfo()
     }
 

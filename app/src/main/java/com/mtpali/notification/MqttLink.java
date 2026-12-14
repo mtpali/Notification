@@ -31,7 +31,9 @@ final class MqttLink {
     private volatile OutputStream output;
     private volatile boolean ready;
     private volatile long lastWrite;
-    private volatile long pingSent;
+    private volatile boolean pingOutstanding;
+    private static final java.util.concurrent.atomic.AtomicLong PINGS = new java.util.concurrent.atomic.AtomicLong();
+    static long pingCount() { return PINGS.get(); }
     private volatile ScheduledFuture<?> timer;
     private volatile Pending pending;
     private int sequence = 1;
@@ -101,7 +103,7 @@ final class MqttLink {
                             p.done.countDown();
                         }
                     } else if (type == 0xd0 && data.length == 0) {
-                        pingSent = 0;
+                        pong();
                     } else if ((type & 0xf0) == 0x30) {
                         incoming(type, data);
                     } else throw new IOException("Unexpected MQTT packet");
@@ -136,7 +138,12 @@ final class MqttLink {
     }
 
     // Called on the existing outbox executor. A completed write alone never clears a row.
-    synchronized boolean publish(String topic, String encrypted) {
+    private final Object publishLock = new Object();
+    boolean publish(String topic, String encrypted) {
+        synchronized (publishLock) { return publishOnce(topic, encrypted); }
+    }
+
+    private boolean publishOnce(String topic, String encrypted) {
         if (!isReady() || encrypted.isEmpty() || encrypted.length() > 1800) return false;
         sequence = sequence == 65535 ? 2 : sequence + 1;
         Pending p = new Pending(sequence);
@@ -159,17 +166,24 @@ final class MqttLink {
     }
 
     private static long now() { return System.nanoTime() / 1000000L; }
+    private synchronized void pong() {
+        if (!pingOutstanding) return;
+        pingOutstanding = false;
+        if (timer != null) timer.cancel(false);
+        schedule(keepAlive * 800L);
+    }
     private void schedule(long ms) {
         if (!closed.get()) timer = TIMER.schedule(this::heartbeat, Math.max(1L, ms), TimeUnit.MILLISECONDS);
     }
-    private void heartbeat() {
+    private synchronized void heartbeat() {
         if (!isReady()) return;
-        if (pingSent != 0) { fail("MQTT keepalive timed out"); return; }
+        if (pingOutstanding) { fail("MQTT keepalive timed out"); return; }
         long remaining = keepAlive * 800L - (now() - lastWrite);
         if (remaining > 0) { schedule(remaining); return; }
         try {
-            pingSent = now();
+            pingOutstanding = true;
             write(0xc0, new byte[0]);
+            PINGS.incrementAndGet();
             schedule(TIMEOUT);
         } catch (IOException e) { fail("MQTT connection interrupted"); }
     }

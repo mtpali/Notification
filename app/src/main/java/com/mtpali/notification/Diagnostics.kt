@@ -5,6 +5,12 @@ import java.text.DateFormat
 import java.util.Date
 
 object Diagnostics {
+    // Process counters only. Never wake storage to record a keepalive.
+    private val connections = java.util.concurrent.atomic.AtomicLong()
+    private val retries = java.util.concurrent.atomic.AtomicLong()
+    fun mqttConnected() { connections.incrementAndGet() }
+    fun mqttRetry() { retries.incrementAndGet() }
+
     private fun prefs(context: Context) = context.getSharedPreferences("delivery_status", Context.MODE_PRIVATE)
 
     fun sent(context: Context) {
@@ -44,7 +50,10 @@ object Diagnostics {
             p.getString("connection", "Disconnected").orEmpty() else "FCM"
         val error = p.getString("error", "").orEmpty()
         val action = ActionResults.summary(context)
+        val mqtt = if (MqttSettings.enabled(context))
+            "\nMQTT this process • Connections ${connections.get()} • Retries ${retries.get()} • Pings ${MqttLink.pingCount()}"
+        else ""
         return "$connection • Pending ${OutboxStore.count(context)}\nSent ${time("sent")} • Received ${time("received")}" +
-            (if (action.isBlank()) "" else "\n$action") + (if (error.isBlank()) "" else "\n$error")
+            mqtt + (if (action.isBlank()) "" else "\n$action") + (if (error.isBlank()) "" else "\n$error")
     }
 }
